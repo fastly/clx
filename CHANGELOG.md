@@ -18,6 +18,7 @@ The format is loosely based on Keep a Changelog and the project follows Semantic
 * A local that shadows a library name (`local string = ...`) no longer leaks the compiler's string-builder optimisation into later uses of the global (`sb_string` undeclared)
 * `local n = #x` keeps `n` an integer, so `n % 3`, `string.rep(s, n)` and printing behave as in Lua 5.4 (multi-variable declarations and later reassignment of a length are not yet covered)
 * `return f(g()):m()` (a method call in tail position whose receiver is itself a call) evaluated the receiver twice, once as `self` and once to find the method, so `g` ran two times and a collection between the two left `self` with its fields gone ("attempt to index a nil value"); the receiver is now evaluated once, and never expanded as a multi-value argument
+* `local n = tonumber(s) or 0` keeps `n` an integer when `s` is one (it was always a float, so `"n=" .. n` printed `n=3.0`)
 * `clx::iterate` never ended: `next()` finishes a table with a single nil and the iterator only stopped on an empty result, so the loop restarted from the first key and ran forever
 * The hash-table sizing helper shifted a `size_t` by 32, which is undefined on 32-bit targets and left tables unable to grow; it is now a portable doubling loop
 * Building a `TValue` from a pointer now zeroes the whole 8-byte payload, so the upper half is defined on 32-bit targets

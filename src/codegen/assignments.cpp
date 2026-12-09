@@ -262,10 +262,35 @@ void CodeEmitter::emitAssignmentLike(const ASTNode &node, uint32_t node_idx) {
             bool rhs_is_len = !use_rhs_tmp && !is_int_single && v_count > 0
                 && ctx.nodes[ctx.block_statements[first_v]].type == NodeType::UnaryOp
                 && ctx.nodes[ctx.block_statements[first_v]].as.unary_op.op == static_cast<int>(UnaryOp::Len);
+            //------------------ `local n = tonumber(x) or 0`: the value is a number but the integer-ness is only known at run
+            //                   time ("3" gives 3, "3.5" gives 3.5), so the flag comes from the value like `#` above
+            bool rhs_is_tonumber_or = false;
+            if (!use_rhs_tmp && !is_int_single && v_count > 0) {
+                const auto &rn = ctx.nodes[ctx.block_statements[first_v]];
+                if (rn.type == NodeType::BinaryOp && rn.as.bin_op.op == static_cast<int>(BinaryOp::Or)
+                    && ctx.nodes[rn.as.bin_op.left].type == NodeType::CallExpression
+                    && yields_number(ctx, state, rn.as.bin_op.right, nullptr, state.current_fast_func)) {
+                    const auto &cn = ctx.nodes[rn.as.bin_op.left];
+                    if (ctx.nodes[cn.as.call_expr.target].type == NodeType::Identifier
+                        && ctx.nodes[cn.as.call_expr.target].as.ident.is_global
+                        && std::string_view(ctx.nodes[cn.as.call_expr.target].as.ident.name,
+                               ctx.nodes[cn.as.call_expr.target].as.ident.length)
+                            == "tonumber")
+                        rhs_is_tonumber_or = true;
+                }
+            }
+            if (rhs_is_tonumber_or)
+                rhs_is_len = true;
             if (rhs_is_len) {
-                out << "clx::LValue _lenv_" << node_idx << " = clx::len(L, ";
-                emit_node(ctx.nodes[ctx.block_statements[first_v]].as.unary_op.expr);
-                out << ");\n";
+                out << "clx::LValue _lenv_" << node_idx << " = ";
+                if (rhs_is_tonumber_or) {
+                    emit_node(ctx.block_statements[first_v]);
+                } else {
+                    out << "clx::len(L, ";
+                    emit_node(ctx.nodes[ctx.block_statements[first_v]].as.unary_op.expr);
+                    out << ")";
+                }
+                out << ";\n";
             }
             out << "l_" << single_name << " = ";
             if (rhs_is_len) {
