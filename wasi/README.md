@@ -11,7 +11,7 @@ wasmtime -W exceptions=y out.wasm
 
 * `wasi/build.sh main.lua lib.lua other.lua out.wasm`: the first file runs, the others can be `require`d (names must be plain identifiers)
 * `EH=new` (default), `legacy` or `none`: the exception encoding. `none` links the no-exceptions libc++; a Lua error (a C++ throw) then aborts the instance and cannot be caught, but the module loads on hosts that reject WebAssembly exceptions (production Fastly Compute)
-* `SHIM=main.cpp`: replace the generated `main()`. The scripts are compiled with `--static`, and the shim is built with `-DCLX_ENTRY=luaopen_<first script>` and `-DCLX_MODULE_LIST=" M(lib) M(other)"`
+* `SHIM=main.cpp`: replace the generated `main()`. The scripts are compiled with `--static`, and the shim is built with `-DCLX_ENTRY=luaopen_<first script>` and `-DCLX_MODULE_LIST=' M(lib, "lib") M(a_b, "a.b")'`; a script can be named `file.lua=a.b` to pick its `require` name
 * `WASI_CACHE=<dir>`: reuse the compiled runtime between builds; `MODULES=a,b`: override the linked std modules
 
 Fastly Compute handlers, a Lapis-compatible application layer and deployable examples live in

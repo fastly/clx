@@ -12,8 +12,8 @@
 # WASI_CACHE=<dir> reuses the compiled runtime between builds; MODULES=a,b overrides the linked std modules.
 #
 # SHIM=<file.cpp> replaces the generated main(): the scripts are compiled with --static (only luaopen_<name>) and the
-# shim is built with -DCLX_ENTRY=luaopen_<first script> and -DCLX_MODULE_LIST=" M(lib) M(other)" (an X-macro list of the
-# other scripts, for register_module). The Fastly Compute handler shim in fastly/compute-sdk-lua is built this way.
+# shim is built with -DCLX_ENTRY=luaopen_<first script> and -DCLX_MODULE_LIST=' M(lib, "lib") M(a_b, "a.b")' (an X-macro
+# list of the other scripts: C identifier, require() name). A script may be named file.lua=pkg.mod to pick its module name. The Fastly Compute handler shim in fastly/compute-sdk-lua is built this way.
 #
 # Not supported on WASI: coroutines (coroutine.create raises an error), native modules loaded through package.
 set -euo pipefail
@@ -26,12 +26,12 @@ LUAS=()
 OUT_ARG=
 for a in "$@"; do
     case "$a" in
-        *.lua) LUAS+=("$a") ;;
+        *.lua|*.lua=*) LUAS+=("$a") ;;
         *) OUT_ARG="$a" ;;
     esac
 done
-[ "${#LUAS[@]}" -gt 0 ] || { echo "usage: wasi/build.sh script.lua [more.lua ...] [out.wasm]" >&2; exit 2; }
-LUA="${LUAS[0]}"
+[ "${#LUAS[@]}" -gt 0 ] || { echo "usage: wasi/build.sh script.lua [more.lua[=module.name] ...] [out.wasm]" >&2; exit 2; }
+LUA="${LUAS[0]%%=*}"
 OUT_ARG="${OUT_ARG:-${LUA%.lua}.wasm}"
 OUT="$(cd "$(dirname "$OUT_ARG")" && pwd)/$(basename "$OUT_ARG")"
 WORK="$(mktemp -d)"
@@ -85,34 +85,50 @@ RT_OBJS=()
 for f in "${RUNTIME[@]}"; do RT_OBJS+=("$OBJ/$f.o"); done
 
 # clx --cpp writes <name>.cpp into the current directory (it ignores -o), so run it in the work dir
+# Each file is copied to $WORK/src/<ident>.lua so two files with the same basename (a/session.lua, b/session.lua) get
+# distinct C symbols. A module name may be given as file.lua=pkg.mod (SHIM builds only); it defaults to the file's
+# basename. <ident> is the module name with dots turned into underscores.
+mkdir -p "$WORK/src"
 LUA_ABS=()
-for f in "${LUAS[@]}"; do LUA_ABS+=("$(cd "$(dirname "$f")" && pwd)/$(basename "$f")"); done
-NAME="$(basename "${LUA%.lua}")"
-# the other files become modules for require(): their names must be plain identifiers
+IDENTS=()
+MODNAMES=()
+for f in "${LUAS[@]}"; do
+    path="${f%%=*}"
+    case "$f" in *=*) mod="${f#*=}"; [ -n "${SHIM:-}" ] || { echo "file.lua=module.name needs SHIM=<shim.cpp>" >&2; exit 2; } ;; *) mod="$(basename "${path%.lua}")" ;; esac
+    case "$mod" in *[!A-Za-z0-9_.]*|""|.*|*.|*..*) echo "module name '$mod' must be letters, digits, underscores and single dots" >&2; exit 2 ;; esac
+    ident="${mod//./_}"
+    for seen in ${IDENTS[@]+"${IDENTS[@]}"}; do [ "$seen" != "$ident" ] || { echo "module '$mod' collides with another module's symbol name '$ident'" >&2; exit 2; }; done
+    [ -f "$path" ] || { echo "no such file: $path" >&2; exit 2; }
+    cp "$path" "$WORK/src/$ident.lua"
+    LUA_ABS+=("$WORK/src/$ident.lua")
+    IDENTS+=("$ident")
+    MODNAMES+=("$mod")
+done
+NAME="${IDENTS[0]}"
+# the other files become modules for require(): the shim registers them with M(ident, "module.name")
 MODLIST=""
-for f in "${LUAS[@]:1}"; do
-    m="$(basename "${f%.lua}")"
-    case "$m" in *[!A-Za-z0-9_]*|"") echo "module file name '$m' must be letters, digits and underscores" >&2; exit 2 ;; esac
-    MODLIST="$MODLIST M($m)"
+for i in "${!IDENTS[@]}"; do
+    [ "$i" -gt 0 ] || continue
+    MODLIST="$MODLIST M(${IDENTS[$i]}, \"${MODNAMES[$i]}\")"
 done
 if [ -n "${SHIM:-}" ]; then
-    # --static emits only luaopen_<name>; the shim supplies main()
+    # --static emits only luaopen_<ident>; the shim supplies main()
     (cd "$WORK" && "$CLX" --cpp --static --minimal --modules "$MODULES" "${LUA_ABS[@]}")
     "$CXX" "${FLAGS[@]}" -DCLX_ENTRY="luaopen_$NAME" "-DCLX_MODULE_LIST=$MODLIST" -c "$SHIM" -o "$WORK/shim.o"
     SCRIPT_OBJS=()
-    for f in "${LUAS[@]}"; do
-        b="$(basename "${f%.lua}")"
-        "$CXX" "${FLAGS[@]}" -c "$WORK/$b.cpp" -o "$WORK/$b.o"
+    for b in "${IDENTS[@]}"; do
+        "$CXX" "${FLAGS[@]}" -c "$WORK/$b.cpp" -o "$WORK/$b.o" &
         SCRIPT_OBJS+=("$WORK/$b.o")
     done
+    wait
+    for o in "${SCRIPT_OBJS[@]}"; do [ -f "$o" ] || { echo "compile failed: $o" >&2; exit 1; }; done
     "$CXX" "${FLAGS[@]}" "${SCRIPT_OBJS[@]}" "$WORK/shim.o" "${RT_OBJS[@]}" -o "$OUT" "${LINK_FLAGS[@]}" ${LIBS[@]+"${LIBS[@]}"}
     echo "built $OUT"
     exit 0
 fi
 (cd "$WORK" && "$CLX" --cpp --minimal --modules "$MODULES" "${LUA_ABS[@]}")
 SCRIPT_OBJS=()
-for f in "${LUAS[@]}"; do
-    b="$(basename "${f%.lua}")"
+for b in "${IDENTS[@]}"; do
     "$CXX" "${FLAGS[@]}" -c "$WORK/$b.cpp" -o "$WORK/$b.o"
     SCRIPT_OBJS+=("$WORK/$b.o")
 done
