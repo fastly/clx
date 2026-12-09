@@ -45,6 +45,11 @@ void clx_coro_save(CoroutineContext *ctx);
 void clx_coro_switch(CoroutineContext *from, CoroutineContext *to);
 void clx_coro_init(CoroutineContext *ctx, void *stack_top, void *entry);
 }
+#elif defined(__wasi__)
+//------------------ WASI has no ucontext and no stack switching: coroutines are unsupported (coroutine.create raises an error)
+struct CoroutineContext {
+    int unused;
+};
 #elif defined(__linux__) && defined(__x86_64__)
 struct CoroutineContext {
     uint64_t rbx, rbp, r12, r13, r14, r15, rsp;
@@ -261,7 +266,12 @@ struct TValue {
 
     CLX_INLINE_HOT TValue(double d) { payload.f64 = d; }
 
-    CLX_INLINE_HOT TValue(void *p) { payload.ptr = p; }
+    //------------------ zero the whole 64-bit payload first: on 32-bit targets (wasm32) a pointer write leaves the top half
+    //------------------ undefined, and the u64 compares/hashes (and the inline-string length byte) read all eight bytes
+    CLX_INLINE_HOT TValue(void *p) {
+        payload.u64 = 0;
+        payload.ptr = p;
+    }
 
     CLX_INLINE_HOT TValue(uint64_t u) { payload.u64 = u; }
 };
@@ -1433,7 +1443,7 @@ struct LThread : public LHeader {
     LPVOID fiber;
     //------------------ stack_low: this fiber's own stack-overflow threshold, installed in LState on a switch
     char *stack_low = nullptr;
-#elif (defined(__APPLE__) || defined(__linux__)) && (defined(__aarch64__) || defined(__x86_64__))
+#elif defined(__wasi__) || ((defined(__APPLE__) || defined(__linux__)) && (defined(__aarch64__) || defined(__x86_64__)))
     CoroutineContext ctx;
     char *stack_memory;
 #else

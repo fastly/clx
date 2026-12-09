@@ -110,6 +110,7 @@ Run the test suite before submitting changes:
 ```bash
 ./tests/run.sh        # POSIX
 tests\run.bat         # Windows
+./tests/run.sh --wasm   # also run every test as WebAssembly (needs wasi-sdk and wasmtime, see wasi/README.md)
 ```
 
 Please add new tests whenever fixing a bug.

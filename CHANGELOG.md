@@ -8,9 +8,16 @@ The format is loosely based on Keep a Changelog and the project follows Semantic
 
 ## [Unreleased]
 
+### Added
+
+* Experimental WebAssembly/WASI target: `wasi/build.sh script.lua [more.lua ...]` builds a `wasm32-wasip1` module with wasi-sdk (new exception-handling encoding, `-lunwind`) that runs under Wasmtime, Wasmer, WasmEdge and Viceroy. Several files build into one module (the first runs, the others are `require`-able); `SHIM=main.cpp` replaces the generated `main()` (used by [compute-sdk-lua](https://github.com/fastly/compute-sdk-lua) for Fastly Compute); `EH=none` builds without C++ exceptions (a Lua error is then fatal). `os`, `io`, `debug` and the coroutine stub are linked (`io.popen`, `io.tmpfile` and `os.execute` report an error), the module has a 1 MiB linear-memory stack, and `WASI_CACHE` reuses the compiled runtime between builds. Coroutines are not available on WASI (`coroutine.create` raises); native-module loading through `package` is not available
+* `tests/run.sh --wasm` (also `--wasm-only`; `tests/run.bat --wasm`) builds each test to WebAssembly and runs it under wasmtime, wasmer or wasmedge (`CLX_WASM_ENGINE`, or `all` with `run.sh`); tests that cannot run on WASI are listed with reasons in `tests/wasm_skip.txt`
+
 ### Fixed
 
 * `clx::iterate` never ended: `next()` finishes a table with a single nil and the iterator only stopped on an empty result, so the loop restarted from the first key and ran forever
+* The hash-table sizing helper shifted a `size_t` by 32, which is undefined on 32-bit targets and left tables unable to grow; it is now a portable doubling loop
+* Building a `TValue` from a pointer now zeroes the whole 8-byte payload, so the upper half is defined on 32-bit targets
 
 ---
 

@@ -21,16 +21,11 @@ namespace clx {
 
 //------------------ next_pow2: rounds n up to the next power of two (hash sizing)
 static CLX_INLINE_COLD size_t next_pow2(size_t n) {
-    if (n < 8)
-        return 8;
-    n--;
-    n |= n >> 1;
-    n |= n >> 2;
-    n |= n >> 4;
-    n |= n >> 8;
-    n |= n >> 16;
-    n |= n >> 32;
-    return n + 1;
+    //------------------ a doubling loop, not a shift cascade: `n >> 32` is undefined when size_t is 32 bits (wasm32)
+    size_t p = 8;
+    while (p < n)
+        p <<= 1;
+    return p;
 }
 
 //--------- Slow Path (hash table lookup and metamethods)

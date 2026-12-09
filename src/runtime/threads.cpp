@@ -76,6 +76,10 @@ static inline void coro_switch_to(LThread *from, LThread *to) {
 #endif
 #if defined(_WIN32)
     SwitchToFiber(to->fiber);
+#elif defined(__wasi__)
+    (void)from;
+    (void)to;
+    __builtin_trap(); // unreachable: coroutine creation fails first on WASI
 #elif ((defined(__APPLE__) || defined(__linux__)) && defined(__aarch64__)) || (defined(__linux__) && defined(__x86_64__))
     clx_coro_switch(&from->ctx, &to->ctx);
 #else
@@ -227,6 +231,8 @@ LValue create_thread(LState *L, const LValue &func, double stack_size) {
     } else {
         t->fiber = CreateFiber(static_cast<SIZE_T>(stack_size), fiber_trampoline, t);
     }
+#elif defined(__wasi__)
+    throw LRuntimeException(LValue(L->intern_string(file_line_prefix(L) + "coroutines are not supported on WASI")));
 #elif (defined(__APPLE__) || defined(__linux__)) && defined(__aarch64__)
     if (!t->stack_memory)
         t->stack_memory = new char[t->stack_bytes];

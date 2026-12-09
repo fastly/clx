@@ -41,6 +41,16 @@ inline struct tm *localtime(const time_t *timep, struct tm *result) {
     return localtime_r(timep, result);
 }
 #endif
+#if defined(__wasi__)
+//------------------ WASI has no shell: os.execute() reports "no shell" and any command fails with -1
+namespace {
+int wasi_system(const char *cmd) { return cmd ? -1 : 0; }
+}
+#define CLX_SYSTEM wasi_system
+#else
+#define CLX_SYSTEM std::system
+#endif
+
 namespace clx {
 
 //------------------ os_clock: returns CPU time in seconds
@@ -154,11 +164,11 @@ MultiValue os_difftime(LState *L, const LValue *args, size_t count) {
 //------------------ os_execute: executes a system command
 MultiValue os_execute(LState *L, const LValue *args, size_t count) {
     if (count == 0 || args[0].type == Nil) {
-        int r = std::system(nullptr);
+        int r = CLX_SYSTEM(nullptr);
         return MultiValue(clx::boolean(r != 0));
     }
     const char *cmd = check_string(L, args[0]);
-    return exec_result(L, std::system(cmd));
+    return exec_result(L, CLX_SYSTEM(cmd));
 }
 
 //------------------ os_exit: terminates the program with a status code

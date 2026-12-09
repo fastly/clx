@@ -22,6 +22,8 @@
 #include <vector>
 #if defined(_WIN32)
 #include <windows.h>
+#elif defined(__wasi__)
+// WASI: no pthreads, no process wait status
 #else
 #include <pthread.h>
 #include <sys/wait.h>
@@ -287,7 +289,7 @@ MultiValue exec_result(LState *L, int status) {
         std::snprintf(buf, sizeof(buf), "%s", std::strerror(en));
         return MultiValue({ LValue(), LValue(L->intern_string(buf)), clx::integer(en) });
     }
-#if defined(_WIN32) || defined(_WIN64)
+#if defined(_WIN32) || defined(_WIN64) || defined(__wasi__)
     int code = status;
     const char *what = "exit";
 #else
@@ -677,6 +679,8 @@ LState *open_bare(int argc, char *argv[]) {
 #if defined(_WIN32)
     main_th->fiber = ConvertThreadToFiber(nullptr);
     main_th->stack_low = L->stack_low;
+#elif defined(__wasi__)
+    // no context to save: coroutines are unsupported on WASI
 #elif (defined(__APPLE__) || defined(__linux__)) && (defined(__aarch64__) || defined(__x86_64__))
     clx_coro_save(&main_th->ctx);
 #else

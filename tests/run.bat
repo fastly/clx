@@ -31,6 +31,19 @@ cd /d "%SCRIPT_DIR%"
 
 set PASS=0
 set FAIL=0
+set SKIP=0
+
+:: --wasm  also build every Lua test to WebAssembly (wasm32-wasip1) and run it under a wasm engine (after the native pass).
+:: Needs a wasi-sdk (WASI_SDK_PATH), Git for Windows' bash (wasi\build.sh is a bash script) and an engine on PATH.
+:: CLX_WASM_ENGINE picks wasmtime (default), wasmer or wasmedge; CLX_WASM_RUN replaces the engine command. Tests the WASI build cannot run are listed in wasm_skip.txt.
+:: (No labels or call/goto here on purpose: the repo keeps LF line endings, which cmd.exe can mis-resolve labels in.)
+set "WASM=%CLX_TEST_WASM%"
+for %%A in (%*) do (
+    if /i "%%A"=="--wasm" ( set "WASM=1" ) else (
+        echo Unknown option: %%A ^(expected --wasm^)
+        exit /b 2
+    )
+)
 
 :: Walk through subdirectories
 for %%D in (conformance regression stress compiler_killers edge_cases) do (
@@ -360,7 +373,98 @@ if exist "%ODR_BIN%" (
 )
 del /f /q "%SCRIPT_DIR%\struct_odr_compile.log" >nul 2>&1
 
+if defined WASM (
+    echo.
+    echo --- WebAssembly ^(wasm32-wasip1^) ---
+    set "WASM_OK=1"
+    if not defined WASI_SDK_PATH (
+        echo [FAIL] wasm -- set WASI_SDK_PATH to a wasi-sdk directory ^(see wasi\README.md^)
+        set /a FAIL+=1
+        set "WASM_OK="
+    )
+    if defined WASM_OK (
+        where bash >nul 2>&1
+        if errorlevel 1 (
+            echo [FAIL] wasm -- bash not found on PATH ^(install Git for Windows^); wasi\build.sh is a bash script
+            set /a FAIL+=1
+            set "WASM_OK="
+        )
+    )
+    set "WASM_RUN=%CLX_WASM_RUN%"
+    set "WASM_ENGINE=%CLX_WASM_ENGINE%"
+    if not defined WASM_ENGINE set "WASM_ENGINE=wasmtime"
+    if defined WASM_OK if not defined WASM_RUN (
+        if /i "!WASM_ENGINE!"=="wasmtime" set "WASM_RUN=wasmtime -W exceptions=y -W max-wasm-stack=33554432 --dir=."
+        if /i "!WASM_ENGINE!"=="wasmer" set "WASM_RUN=wasmer run --enable-exceptions --stack-size 33554432 --volume .:/"
+        if /i "!WASM_ENGINE!"=="wasmedge" set "WASM_RUN=wasmedge --stack-size-limit 33554432 --dir .:."
+        if not defined WASM_RUN (
+            echo [FAIL] wasm -- unknown engine '!WASM_ENGINE!' ^(wasmtime, wasmer or wasmedge; or set CLX_WASM_RUN^)
+            set /a FAIL+=1
+            set "WASM_OK="
+        ) else (
+            where !WASM_ENGINE! >nul 2>&1
+            if errorlevel 1 (
+                echo [FAIL] wasm -- engine '!WASM_ENGINE!' is not on PATH
+                set /a FAIL+=1
+                set "WASM_OK="
+            )
+        )
+    )
+    if defined WASM_OK (
+        echo Engine: !WASM_RUN!
+        rem build.sh is bash: hand it forward-slash paths
+        set "WASI_SDK_PATH=!WASI_SDK_PATH:\=/!"
+        set "ROOT_FWD=!ROOT_DIR:\=/!"
+        if not defined WASI_CACHE set "WASI_CACHE=!ROOT_FWD!/build/wasi-cache"
+        set "CLX=!COMPILER:\=/!"
+        for %%D in (conformance regression stress edge_cases) do (
+            if exist "%%D" (
+                for /f "delims=" %%F in ('dir /b "%%D\*.lua" 2^>nul ^| findstr /v /i "^package\.lua$ ^mymod\.lua$ ^test_native_mod\.lua$ ^test_capi_mod\.lua$ ^test_capi_sched\.lua$ ^test_capi_lightud\.lua$ ^test_capi_gc\.lua$ ^load\.lua$ ^struct_odr_main\.lua$ ^struct_odr_a\.lua$ ^struct_odr_b\.lua$"') do (
+                    set "name=%%~nF"
+                    set "SKIP_REASON="
+                    for /f "tokens=1,* delims= " %%A in ('findstr /b /l /c:"%%D/%%F " "%SCRIPT_DIR%\wasm_skip.txt" 2^>nul') do set "SKIP_REASON=%%B"
+                    if defined SKIP_REASON (
+                        echo [SKIP] wasm:%%D/!name! -- !SKIP_REASON!
+                        set /a SKIP+=1
+                    ) else (
+                        set "wbin=wasm_%%D_!name!.wasm"
+                        bash "!ROOT_FWD!/wasi/build.sh" "%%D/%%F" "!wbin!" > "!wbin!.compile.log" 2>&1
+                        if errorlevel 1 (
+                            type "!wbin!.compile.log"
+                            echo [FAIL] wasm:%%D/!name! -- build failed
+                            set /a FAIL+=1
+                        ) else (
+                            !WASM_RUN! "!wbin!" > "!wbin!.output.log" 2>&1
+                            set "EXIT_CODE=!errorlevel!"
+                            if !EXIT_CODE! neq 0 (
+                                type "!wbin!.output.log"
+                                echo [FAIL] wasm:%%D/!name! -- runtime exit code !EXIT_CODE!
+                                set /a FAIL+=1
+                            ) else (
+                                findstr /c:"[FAIL]" "!wbin!.output.log" >nul 2>&1
+                                if !errorlevel! equ 0 (
+                                    type "!wbin!.output.log"
+                                    echo [FAIL] wasm:%%D/!name!
+                                    set /a FAIL+=1
+                                ) else (
+                                    echo [PASS] wasm:%%D/!name!
+                                    set /a PASS+=1
+                                )
+                            )
+                        )
+                        del /f /q "!wbin!" "!wbin!.compile.log" "!wbin!.output.log" >nul 2>&1
+                    )
+                )
+            )
+        )
+    )
+)
+
 echo.
-echo Results: %PASS% passed, %FAIL% failed.
+if %SKIP% gtr 0 (
+    echo Results: %PASS% passed, %FAIL% failed, %SKIP% skipped.
+) else (
+    echo Results: %PASS% passed, %FAIL% failed.
+)
 if %FAIL% gtr 0 exit /b 1
 exit /b 0

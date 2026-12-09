@@ -1,0 +1,10 @@
+# Tests skipped by `run.sh --wasm` / `run.bat --wasm` (WebAssembly/WASI build, see ../wasi/README.md).
+# One per line: <path relative to tests/>  <reason>. Lines starting with # are ignored.
+conformance/coroutines.lua              coroutines are not supported on WASI (no stack switching)
+regression/coroutine_recycle.lua        coroutines are not supported on WASI
+regression/pcall_then_coroutine.lua     coroutines are not supported on WASI
+stress/rooted_call_sites.lua            uses coroutines
+conformance/io.lua                      io.tmpfile is unavailable on WASI
+conformance/os.lua                      os.tmpname and os.execute (no shell) are unavailable on WASI
+conformance/gc_finalizer.lua            os.tmpname is unavailable on WASI
+regression/io_and_int_semantics.lua     os.tmpname is unavailable on WASI

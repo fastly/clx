@@ -19,6 +19,125 @@ cd "$SCRIPT_DIR" || exit
 
 PASS=0
 FAIL=0
+SKIP=0
+
+# --wasm      also build every Lua test to WebAssembly (wasm32-wasip1) and run it under a wasm engine
+# --wasm-only run only the WebAssembly pass
+# Needs a wasi-sdk (WASI_SDK_PATH) and an engine on PATH; see ../wasi/README.md.
+# CLX_WASM_ENGINE picks the engine: wasmtime (default), wasmer, wasmedge, a comma list of them, or "all" for every
+# one installed. Each test is built once and run on each. CLX_WASM_RUN replaces the command for one custom engine.
+# Tests the WASI build cannot run are listed, with reasons, in wasm_skip.txt.
+WASM=${CLX_TEST_WASM:-}
+WASM_ONLY=
+for arg in "$@"; do
+    case "$arg" in
+        --wasm) WASM=1 ;;
+        --wasm-only) WASM=1; WASM_ONLY=1 ;;
+        *) echo "Unknown option: $arg (expected --wasm or --wasm-only)"; exit 2 ;;
+    esac
+done
+
+run_wasm_suite() {
+    echo ""
+    echo "--- WebAssembly (wasm32-wasip1) ---"
+    if [ -z "${WASI_SDK_PATH:-}" ] || [ ! -x "$WASI_SDK_PATH/bin/clang++" ]; then
+        echo "[FAIL] wasm -- set WASI_SDK_PATH to a wasi-sdk directory (see wasi/README.md)"
+        FAIL=$((FAIL + 1))
+        return
+    fi
+    # Engine commands: exceptions on, a 32 MB wasm stack (the 100k-deep tail-recursion test needs more than the
+    # defaults) and the tests directory preopened so relative paths work.
+    local names=() cmds=() engine
+    if [ -n "${CLX_WASM_RUN:-}" ]; then
+        names=(custom)
+        cmds=("$CLX_WASM_RUN")
+    else
+        local wanted="${CLX_WASM_ENGINE:-wasmtime}"
+        if [ "$wanted" = "all" ]; then wanted="wasmtime,wasmer,wasmedge"; fi
+        local IFS=','
+        for engine in $wanted; do
+            local cmd
+            case "$engine" in
+                wasmtime) cmd="wasmtime -W exceptions=y -W max-wasm-stack=33554432 --dir=." ;;
+                wasmer)   cmd="wasmer run --enable-exceptions --stack-size 33554432 --volume .:/" ;;
+                wasmedge) cmd="wasmedge --stack-size-limit 33554432 --dir .:." ;;
+                *) echo "[FAIL] wasm -- unknown engine '$engine' (wasmtime, wasmer, wasmedge, all; or set CLX_WASM_RUN)"; FAIL=$((FAIL + 1)); return ;;
+            esac
+            if command -v "$engine" >/dev/null 2>&1; then
+                names+=("$engine")
+                cmds+=("$cmd")
+            elif [ "${CLX_WASM_ENGINE:-}" != "all" ]; then
+                echo "[FAIL] wasm -- engine '$engine' is not on PATH"
+                FAIL=$((FAIL + 1))
+                return
+            fi
+        done
+        unset IFS
+        if [ "${#names[@]}" -eq 0 ]; then
+            echo "[FAIL] wasm -- no wasm engine found: install wasmtime, wasmer or wasmedge, or set CLX_WASM_RUN"
+            FAIL=$((FAIL + 1))
+            return
+        fi
+    fi
+    local i
+    for i in "${!names[@]}"; do echo "Engine: ${names[$i]}: ${cmds[$i]}"; done
+    export WASI_CACHE="${WASI_CACHE:-$ROOT_DIR/build/wasi-cache}"
+    export CLX="$COMPILER"
+
+    for dir in conformance regression stress edge_cases; do
+        [ -d "$dir" ] || continue
+        for file in "$dir"/*.lua; do
+            [ -f "$file" ] || continue
+            name=$(basename "$file" .lua)
+            # the same files the native pass hands to dedicated sections
+            case "$file" in
+                conformance/package.lua|conformance/mymod.lua|conformance/test_native_mod.lua|conformance/test_capi_mod.lua|conformance/test_capi_sched.lua|conformance/test_capi_lightud.lua|conformance/test_capi_gc.lua|conformance/struct_odr_main.lua|conformance/struct_odr_a.lua|conformance/struct_odr_b.lua|*/load.lua) continue ;;
+            esac
+            reason=$(awk -v f="$file" '$1 == f { sub(/^[^ \t]+[ \t]*/, ""); print; exit }' "$SCRIPT_DIR/wasm_skip.txt" 2>/dev/null)
+            if [ -n "$reason" ]; then
+                echo "[SKIP] wasm:$dir/$name -- $reason"
+                SKIP=$((SKIP + 1))
+                continue
+            fi
+            bin="$SCRIPT_DIR/wasm_${dir}_${name}.wasm"
+            compile_log="$bin.compile.log"
+            output_log="$bin.output.log"
+            if "$ROOT_DIR/wasi/build.sh" "$file" "$bin" > "$compile_log" 2>&1; then
+                for i in "${!names[@]}"; do
+                    ${cmds[$i]} "$bin" > "$output_log" 2>&1
+                    exit_code=$?
+                    label="wasm"
+                    [ "${#names[@]}" -gt 1 ] && label="wasm($(printf %s "${names[$i]}"))"
+                    if [ "$exit_code" -ne 0 ]; then
+                        cat "$output_log"
+                        echo "[FAIL] $label:$dir/$name -- runtime exit code $exit_code"
+                        FAIL=$((FAIL + 1))
+                    elif grep -q "\[FAIL\]" "$output_log"; then
+                        cat "$output_log"
+                        echo "[FAIL] $label:$dir/$name"
+                        FAIL=$((FAIL + 1))
+                    else
+                        echo "[PASS] $label:$dir/$name"
+                        PASS=$((PASS + 1))
+                    fi
+                done
+            else
+                cat "$compile_log"
+                echo "[FAIL] wasm:$dir/$name -- build failed"
+                FAIL=$((FAIL + 1))
+            fi
+            rm -f "$bin" "$compile_log" "$output_log"
+        done
+    done
+}
+
+if [ -n "$WASM_ONLY" ]; then
+    run_wasm_suite
+    echo ""
+    echo "Results: $PASS passed, $FAIL failed, $SKIP skipped."
+    if [ "$FAIL" -gt 0 ]; then exit 1; fi
+    exit 0
+fi
 
 # Lua tests via clx compiler — walk each subdirectory
 for dir in conformance regression stress edge_cases; do
@@ -352,6 +471,14 @@ else
 fi
 rm -f "$SCRIPT_DIR/struct_odr_compile.log" "$SCRIPT_DIR/struct_odr_output.log"
 
+if [ -n "$WASM" ]; then
+    run_wasm_suite
+fi
+
 echo ""
-echo "Results: $PASS passed, $FAIL failed."
+if [ "$SKIP" -gt 0 ]; then
+    echo "Results: $PASS passed, $FAIL failed, $SKIP skipped."
+else
+    echo "Results: $PASS passed, $FAIL failed."
+fi
 if [ "$FAIL" -gt 0 ]; then exit 1; fi

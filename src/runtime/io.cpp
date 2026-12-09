@@ -29,6 +29,15 @@
 #include <unistd.h>
 #endif
 
+#if defined(__wasi__)
+//------------------ WASI has no processes: io.popen fails with the usual "cannot popen" error
+static FILE *popen(const char *, const char *) {
+    errno = ENOTSUP;
+    return nullptr;
+}
+static int pclose(FILE *) { return -1; }
+#endif
+
 namespace clx {
 
 struct FileUd {
@@ -1098,7 +1107,12 @@ static MultiValue io_type(LState *L, const LValue *args, size_t count) {
 }
 
 static MultiValue io_tmpfile(LState *L, const LValue *args, size_t count) {
+#if defined(__wasi__)
+    FILE *fp = nullptr; // wasi-libc has no tmpfile()
+    errno = ENOTSUP;
+#else
     FILE *fp = std::tmpfile();
+#endif
     if (!fp)
         throw_runtime_error("cannot create temporary file");
     return MultiValue(make_file(L, fp, true));
