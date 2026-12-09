@@ -1427,18 +1427,40 @@ void CodeEmitter::emitReturnStatement(const ASTNode &node, uint32_t node_idx) {
         uint32_t last_arg = 0xFFFFFFFF;
         if (call_node.as.call_expr.arg_count > 0) {
             last_arg = ctx.block_statements[call_node.as.call_expr.first_arg + call_node.as.call_expr.arg_count - 1];
-            if (ctx.nodes[last_arg].type == NodeType::CallExpression || ctx.nodes[last_arg].type == NodeType::Vararg)
+            if ((ctx.nodes[last_arg].type == NodeType::CallExpression || ctx.nodes[last_arg].type == NodeType::Vararg)
+                && !(ret_is_method && call_node.as.call_expr.arg_count == 1))
                 last_expands = true;
         }
 
+        //------------------ a method call evaluates its receiver once; the method is looked up on that value
+        auto emit_method_prelude = [&]() {
+            if (!ret_is_method)
+                return;
+            out << "    clx::LValue _m_self = ";
+            emit_node(ctx.nodes[tgt].as.table_access.table);
+            out << ";\n    _fr.push(_m_self);\n    clx::LValue _m_func = clx::table_get(L, _m_self, ";
+            emit_node(ctx.nodes[tgt].as.table_access.key);
+            out << ");\n    _fr.push(_m_func);\n";
+        };
+        auto emit_tgt = [&]() {
+            if (ret_is_method)
+                out << "_m_func";
+            else
+                emit_node(tgt);
+        };
+
         if (last_expands) {
             out << "    size_t _ssave_dyn = _fr.mark();\n";
+            emit_method_prelude();
             out << "    clx::DynArgs _dyn_buf;\n";
             for (uint32_t a = 0; a < call_node.as.call_expr.arg_count - 1; ++a) {
                 if (a > 0)
                     out << "    _fr.push(_dyn_buf[" << (a - 1) << "]);\n";
                 out << "    _dyn_buf.push_back(";
-                emit_node(ctx.block_statements[call_node.as.call_expr.first_arg + a]);
+                if (ret_is_method && a == 0)
+                    out << "_m_self";
+                else
+                    emit_node(ctx.block_statements[call_node.as.call_expr.first_arg + a]);
                 out << ");\n";
             }
             state.expect_multivalue = true;
@@ -1478,12 +1500,12 @@ void CodeEmitter::emitReturnStatement(const ASTNode &node, uint32_t node_idx) {
                 if (state.current_arena_func != 0xFFFFFFFF)
                     out << "    clx::arena_reset(&_arena);\n";
                 out << "    clx::MultiValue _res = clx::call_function_rooted(L, ";
-                emit_node(tgt);
+                emit_tgt();
                 out << ", _dyn_buf.data(), _dyn_buf.size(), " << _cs << ");\n";
                 out << "    return _res;\n";
             } else {
                 out << "    clx::MultiValue _res = clx::call_function_rooted(L, ";
-                emit_node(tgt);
+                emit_tgt();
                 out << ", _dyn_buf.data(), _dyn_buf.size(), " << _cs << ");\n";
                 out << "    _fr.restore(_ssave_dyn);\n";
                 out << "    return (_res.count > 0) ? _res[0] : clx::LValue();\n";
@@ -1491,12 +1513,16 @@ void CodeEmitter::emitReturnStatement(const ASTNode &node, uint32_t node_idx) {
         } else {
             if (call_node.as.call_expr.arg_count > 0) {
                 out << "    size_t _ssave_ret = _fr.mark();\n";
+                emit_method_prelude();
                 out << "    clx::LValue args_" << last_v_idx << "[" << call_node.as.call_expr.arg_count << "];\n";
                 for (uint32_t a = 0; a < call_node.as.call_expr.arg_count; ++a) {
                     if (a > 0 && arg_may_allocate(ctx, state, ctx.block_statements[call_node.as.call_expr.first_arg + a]))
                         out << "    _fr.push(args_" << last_v_idx << "[" << (a - 1) << "]);\n";
                     out << "    args_" << last_v_idx << "[" << a << "] = ";
-                    emit_node(ctx.block_statements[call_node.as.call_expr.first_arg + a]);
+                    if (ret_is_method && a == 0)
+                        out << "_m_self";
+                    else
+                        emit_node(ctx.block_statements[call_node.as.call_expr.first_arg + a]);
                     out << ";\n";
                 }
                 if (is_direct) {
@@ -1529,12 +1555,12 @@ void CodeEmitter::emitReturnStatement(const ASTNode &node, uint32_t node_idx) {
                     if (state.current_arena_func != 0xFFFFFFFF)
                         out << "    clx::arena_reset(&_arena);\n";
                     out << "    clx::MultiValue _res = clx::call_function_rooted(L, ";
-                    emit_node(tgt);
+                    emit_tgt();
                     out << ", args_" << last_v_idx << ", " << call_node.as.call_expr.arg_count << ", " << _cs << ");\n";
                     out << "    return _res;\n";
                 } else {
                     out << "    clx::MultiValue _res = clx::call_function_rooted(L, ";
-                    emit_node(tgt);
+                    emit_tgt();
                     out << ", args_" << last_v_idx << ", " << call_node.as.call_expr.arg_count << ", " << _cs << ");\n";
                     out << "    _fr.restore(_ssave_ret);\n";
                     out << "    return (_res.count > 0) ? _res[0] : clx::LValue();\n";
