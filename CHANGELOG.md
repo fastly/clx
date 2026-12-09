@@ -6,6 +6,14 @@ The format is loosely based on Keep a Changelog and the project follows Semantic
 
 ---
 
+## [Unreleased]
+
+### Fixed
+
+* `clx::iterate` never ended: `next()` finishes a table with a single nil and the iterator only stopped on an empty result, so the loop restarted from the first key and ran forever
+
+---
+
 ## [0.6.0] - 2026-12-06
 
 ### Added

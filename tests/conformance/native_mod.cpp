@@ -26,6 +26,14 @@ CLX_API clx::LValue luaopen_native_mod(clx::LState* L) {
         return clx::MultiValue(t2);
     });
 
+    //------------------ count_pairs: walks a table with clx::iterate; capped so a runaway iterator fails the test instead of hanging
+    mod->bind(L, "count_pairs", [](clx::LState* L, const clx::LValue* args, size_t n) -> clx::MultiValue {
+        int64_t count = 0;
+        for (auto it = clx::iterate(L, args[0]); it && count < 1000; ++it)
+            ++count;
+        return clx::MultiValue(clx::LValue(count));
+    });
+
     mod->bind(L, "test_api", [](clx::LState* L, const clx::LValue* args, size_t n) -> clx::MultiValue {
 
         clx::LValue t2 = L->create_table();

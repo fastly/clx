@@ -43,6 +43,12 @@ assert_eq(t2.x, 10, "t2.x = 10")
 assert_eq(t2.y, 20, "t2.y = 20")
 assert_eq(t2.label, "point", 't2.label = "point"')
 
+-- clx::iterate must stop at the end of the table (array part, hash part, mixed, empty)
+assert_eq(m.count_pairs({}), 0, "iterate: empty table")
+assert_eq(m.count_pairs({10, 20, 30}), 3, "iterate: array part")
+assert_eq(m.count_pairs({a = 1, b = 2, c = 3, d = 4}), 4, "iterate: hash part")
+assert_eq(m.count_pairs({1, 2, x = 3}), 3, "iterate: mixed table")
+
 -- Test test_api
 local r = m.test_api()
 assert_eq(r, 3, "test_api() = 3 (via check_field_number + raw_set/raw_get)")

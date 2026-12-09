@@ -864,7 +864,8 @@ private:
     bool advance()
     {
         MultiValue mv = next(L_, table_, key_);
-        if (mv.count == 0) {
+        //------------------ next() ends a table with a single nil, not an empty result: stop on either
+        if (mv.count == 0 || mv[0].type == ValueType::Nil) {
             has_more_ = false;
             return false;
         }
