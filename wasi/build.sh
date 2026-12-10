@@ -15,6 +15,10 @@
 # shim is built with -DCLX_ENTRY=luaopen_<first script> and -DCLX_MODULE_LIST=' M(lib, "lib") M(a_b, "a.b")' (an X-macro
 # list of the other scripts: C identifier, require() name). A script may be named file.lua=pkg.mod to pick its module name. The Fastly Compute handler shim in fastly/compute-sdk-lua is built this way.
 #
+# C modules (the Lua 5.5 C API, e.g. lpeg), SHIM builds only: CAPI=1 also builds the C API bridge (src/runtime/luaapi.cpp),
+# EXTRA_OBJS="a.o b.o" links the compiled module, and C_MODULES="lpeg" names the modules whose luaopen_<name> the shim
+# registers for require() (it is given -DCLX_C_MODULE_LIST=' C(lpeg, "lpeg")' and calls clx::luaapi_c_module_open).
+#
 # Not supported on WASI: coroutines (coroutine.create raises an error), native modules loaded through package.
 set -euo pipefail
 
@@ -55,6 +59,10 @@ LINK_FLAGS=(-Wl,-z,stack-size=1048576)
 FLAGS=(--target=wasm32-wasip1 -std=c++20 -O2 -D_WASI_EMULATED_PROCESS_CLOCKS ${EH_FLAGS[@]+"${EH_FLAGS[@]}"} -I"$ROOT/include" -I"$ROOT/src")
 MODULES="${MODULES:-string,table,math,utf8,os,io,coroutine,debug}"
 RUNTIME=(threads values tables state gc calls openlibs base package math strings table utf8 os io coroutine debug)
+[ -z "${CAPI:-}" ] || RUNTIME+=(luaapi)
+EXTRA_OBJS_ARR=(${EXTRA_OBJS:-})
+CMOD_LIST=""
+for m in ${C_MODULES:-}; do CMOD_LIST="$CMOD_LIST C(${m//./_}, \"$m\")"; done
 
 # Runtime objects: with WASI_CACHE=<dir> they are built once per exception mode and reused until a runtime
 # source or header changes (tests/run.sh --wasm builds ~90 scripts); otherwise they go in the throwaway work dir.
@@ -114,7 +122,7 @@ done
 if [ -n "${SHIM:-}" ]; then
     # --static emits only luaopen_<ident>; the shim supplies main()
     (cd "$WORK" && "$CLX" --cpp --static --minimal --modules "$MODULES" "${LUA_ABS[@]}")
-    "$CXX" "${FLAGS[@]}" -DCLX_ENTRY="luaopen_$NAME" "-DCLX_MODULE_LIST=$MODLIST" -c "$SHIM" -o "$WORK/shim.o"
+    "$CXX" "${FLAGS[@]}" -DCLX_ENTRY="luaopen_$NAME" "-DCLX_MODULE_LIST=$MODLIST" "-DCLX_C_MODULE_LIST=$CMOD_LIST" -c "$SHIM" -o "$WORK/shim.o"
     SCRIPT_OBJS=()
     for b in "${IDENTS[@]}"; do
         "$CXX" "${FLAGS[@]}" -c "$WORK/$b.cpp" -o "$WORK/$b.o" &
@@ -122,7 +130,7 @@ if [ -n "${SHIM:-}" ]; then
     done
     wait
     for o in "${SCRIPT_OBJS[@]}"; do [ -f "$o" ] || { echo "compile failed: $o" >&2; exit 1; }; done
-    "$CXX" "${FLAGS[@]}" "${SCRIPT_OBJS[@]}" "$WORK/shim.o" "${RT_OBJS[@]}" -o "$OUT" "${LINK_FLAGS[@]}" ${LIBS[@]+"${LIBS[@]}"}
+    "$CXX" "${FLAGS[@]}" "${SCRIPT_OBJS[@]}" "$WORK/shim.o" "${RT_OBJS[@]}" ${EXTRA_OBJS_ARR[@]+"${EXTRA_OBJS_ARR[@]}"} -o "$OUT" "${LINK_FLAGS[@]}" ${LIBS[@]+"${LIBS[@]}"}
     echo "built $OUT"
     exit 0
 fi
@@ -132,5 +140,5 @@ for b in "${IDENTS[@]}"; do
     "$CXX" "${FLAGS[@]}" -c "$WORK/$b.cpp" -o "$WORK/$b.o"
     SCRIPT_OBJS+=("$WORK/$b.o")
 done
-"$CXX" "${FLAGS[@]}" "${SCRIPT_OBJS[@]}" "${RT_OBJS[@]}" -o "$OUT" "${LINK_FLAGS[@]}" ${LIBS[@]+"${LIBS[@]}"}
+"$CXX" "${FLAGS[@]}" "${SCRIPT_OBJS[@]}" "${RT_OBJS[@]}" ${EXTRA_OBJS_ARR[@]+"${EXTRA_OBJS_ARR[@]}"} -o "$OUT" "${LINK_FLAGS[@]}" ${LIBS[@]+"${LIBS[@]}"}
 echo "built $OUT"

@@ -28,7 +28,7 @@
 #include <string>
 #include <vector>
 
-#if !defined(_WIN32)
+#if !defined(_WIN32) && !defined(__wasi__)
 #include <sys/wait.h>
 #endif
 
@@ -2316,7 +2316,7 @@ int luaL_execresult(lua_State *L, int stat) {
     if (stat != 0 && errno != 0)
         return luaL_fileresult(L, 0, NULL);
     const char *what = "exit";
-#if !defined(_WIN32)
+#if !defined(_WIN32) && !defined(__wasi__) // WASI has no processes, so no wait status
     if (WIFEXITED(stat)) {
         stat = WEXITSTATUS(stat);
     } else if (WIFSIGNALED(stat)) {
