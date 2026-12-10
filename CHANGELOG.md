@@ -15,6 +15,7 @@ The format is loosely based on Keep a Changelog and the project follows Semantic
 
 ### Fixed
 
+* A function parameter captured by a closure was not kept alive by the closure: when the closure was the only holder of the argument (for example `respond_to({ ... })` in Lapis, which returns a function over its table), the collector freed it and the closure later read a recycled object. Captured parameters are now listed as the closure's roots (`tests/regression/captured_param_rooting.lua`)
 * A local that shadows a library name (`local string = ...`) no longer leaks the compiler's string-builder optimisation into later uses of the global (`sb_string` undeclared)
 * `local n = #x` keeps `n` an integer, so `n % 3`, `string.rep(s, n)` and printing behave as in Lua 5.4 (multi-variable declarations and later reassignment of a length are not yet covered)
 * `return f(g()):m()` (a method call in tail position whose receiver is itself a call) evaluated the receiver twice, once as `self` and once to find the method, so `g` ran two times and a collection between the two left `self` with its fields gone ("attempt to index a nil value"); the receiver is now evaluated once, and never expanded as a multi-value argument

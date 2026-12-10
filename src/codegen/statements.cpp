@@ -1006,6 +1006,8 @@ void CodeEmitter::emitFunctionDef(const ASTNode &node, uint32_t node_idx) {
             }
             bool nparam_is_boxed = is_cap && !state.constant_upvalues.count(pname);
             locals.push_back({ pname, cpp_name, nparam_is_boxed });
+            //------------------ a captured parameter has a snapshot cell: closures must list it so the GC keeps it alive
+            locals.back().has_csnap = is_cap && state.constant_upvalues.count(pname) && !state.pure_numeric_arrays.count(pname);
             if (state.string_builders.count(pname) && !state.global_string_builders.count(pname)
                 && !state.module_string_builders.count(pname))
                 locals.back().has_sb = true;
@@ -1192,6 +1194,7 @@ void CodeEmitter::emitFunctionDef(const ASTNode &node, uint32_t node_idx) {
         bool is_cap = ctx.nodes[p_idx].as.ident.is_captured;
         bool param_is_boxed = is_cap && !state.constant_upvalues.count(pname);
         locals.push_back({ pname, cpp_name, param_is_boxed });
+        locals.back().has_csnap = is_cap && state.constant_upvalues.count(pname) && !state.pure_numeric_arrays.count(pname);
         if (state.string_builders.count(pname) && !state.global_string_builders.count(pname)
             && !state.module_string_builders.count(pname))
             locals.back().has_sb = true;
