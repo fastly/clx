@@ -257,8 +257,20 @@ void CodeEmitter::emitAssignmentLike(const ASTNode &node, uint32_t node_idx) {
                     out << "int64_t _ii_l_" << single_name << " = 0;\n";
                 }
             }
+            //------------------ `local n = #x`: `#` yields an integer, so the integer flag has to come from the runtime result
+            //                   (int_flag_expr cannot see it statically); without this n.type() said float and `n % 3` took the float path
+            bool rhs_is_len = !use_rhs_tmp && !is_int_single && v_count > 0
+                && ctx.nodes[ctx.block_statements[first_v]].type == NodeType::UnaryOp
+                && ctx.nodes[ctx.block_statements[first_v]].as.unary_op.op == static_cast<int>(UnaryOp::Len);
+            if (rhs_is_len) {
+                out << "clx::LValue _lenv_" << node_idx << " = clx::len(L, ";
+                emit_node(ctx.nodes[ctx.block_statements[first_v]].as.unary_op.expr);
+                out << ");\n";
+            }
             out << "l_" << single_name << " = ";
-            if (use_rhs_tmp) {
+            if (rhs_is_len) {
+                out << "_lenv_" << node_idx << ".as_number()";
+            } else if (use_rhs_tmp) {
                 out << "_rhs_" << node_idx;
             } else if (v_count > 0) {
                 uint32_t v_idx = ctx.block_statements[first_v];
@@ -278,7 +290,11 @@ void CodeEmitter::emitAssignmentLike(const ASTNode &node, uint32_t node_idx) {
                 locals.back().has_intf = true;
                 locals.back().has_ii = true;
                 if (v_count > 0) {
-                    if (use_rhs_tmp) {
+                    if (rhs_is_len) {
+                        out << "_intf_l_" << single_name << " = clx::is_integer(_lenv_" << node_idx << ");\n";
+                        out << "_ii_l_" << single_name << " = _intf_l_" << single_name << " ? clx::to_integerx(_lenv_" << node_idx
+                            << ") : 0;\n";
+                    } else if (use_rhs_tmp) {
                         out << "_intf_l_" << single_name << " = _rhsf_" << node_idx << ";\n";
                         out << "_ii_l_" << single_name << " = _rhsi_" << node_idx << ";\n";
                     } else {
