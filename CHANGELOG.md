@@ -15,6 +15,7 @@ The format is loosely based on Keep a Changelog and the project follows Semantic
 
 ### Fixed
 
+* A local that shadows a library name (`local string = ...`) no longer leaks the compiler's string-builder optimisation into later uses of the global (`sb_string` undeclared)
 * `clx::iterate` never ended: `next()` finishes a table with a single nil and the iterator only stopped on an empty result, so the loop restarted from the first key and ran forever
 * The hash-table sizing helper shifted a `size_t` by 32, which is undefined on 32-bit targets and left tables unable to grow; it is now a portable doubling loop
 * Building a `TValue` from a pointer now zeroes the whole 8-byte payload, so the upper half is defined on 32-bit targets

@@ -2003,7 +2003,9 @@ void CodeEmitter::emitIdentifier(const ASTNode &node, uint32_t node_idx) {
             out << env_cpp();
         } else if (state.global_constants.count(name)) {
             out << "clx::LValue(static_cast<double>(" << state.global_constants[name] << "))";
-        } else if (state.string_builders.count(name)) {
+        } else if (state.global_string_builders.count(name) || state.module_string_builders.count(name)) {
+            //------------------ only a builder declared at file scope backs a global: a local of the same name (`local string = ...`
+            //                   in an inner scope) has its own builder and must not capture later uses of the real global
             note_global_ref(name);
             out << "(sb_" << emit_name << ".empty() ? clx::get_env_var_key(L, " << env_cpp() << ", cstr_["
                 << state.string_pool_index.at(name) << "]) : clx::LValue(sb_" << emit_name << ".to_string(L)))";
