@@ -49,6 +49,9 @@ LThread::~LThread() {
 #else
     if (stack_memory)
         delete[] stack_memory;
+#if defined(__wasi__)
+    delete[] ctx.buf;
+#endif
 #endif
 }
 
@@ -64,6 +67,120 @@ static inline void root_load(LState *L, LThread *t) {
     t->top_root = nullptr;
 }
 
+#if defined(__wasi__) && defined(CLX_ASYNCIFY)
+} // namespace clx
+//------------------ the program's main(), renamed by -Dmain=clx_user_main
+int clx_user_main(int, char **);
+namespace clx {
+//------------------ WASI coroutines by asyncify. The module is post-processed
+//with `wasm-opt --asyncify` (wasi/build.sh, CORO=asyncify). A switch unwinds
+//the whole wasm call stack of the running context into its buffer and returns
+//to asy_root(), the loop that wraps main(); asy_root() then replays the target
+//context's saved stack (or starts it) on that context's own linear-memory
+//stack. asy_root() must not be instrumented (the build lists it in
+//asyncify-removelist) and asy_switch() must (asyncify-addlist): the build finds
+//both by the asyncify import each one calls.
+#define CLX_ASY_IMPORT(n)                                                      \
+  __attribute__((import_module("asyncify"), import_name(n)))
+extern "C" {
+CLX_ASY_IMPORT("start_unwind") void clx_asy_start_unwind(void *);
+CLX_ASY_IMPORT("stop_unwind") void clx_asy_stop_unwind(void);
+CLX_ASY_IMPORT("start_rewind") void clx_asy_start_rewind(void *);
+CLX_ASY_IMPORT("stop_rewind") void clx_asy_stop_rewind(void);
+}
+
+static inline uintptr_t asy_get_sp() {
+  uintptr_t v;
+  __asm__ volatile("global.get __stack_pointer\n\tlocal.set %0" : "=r"(v));
+  return v;
+}
+static inline void asy_set_sp(uintptr_t v) {
+  __asm__ volatile("local.get %0\n\tglobal.set __stack_pointer" ::"r"(v));
+}
+
+static CoroutineContext g_main_ctx;
+static CoroutineContext *g_asy_cur = nullptr;
+static CoroutineContext *g_asy_pending = nullptr;
+static bool g_asy_rewinding = false;
+
+static inline CoroutineContext *asy_ctx(LThread *t) {
+  return t->is_main ? &g_main_ctx : &t->ctx;
+}
+
+//------------------ asy_switch: leave the running context for `to`. Called
+//normally it starts an unwind; called again while its context is being
+//replayed it ends the replay and carries on. It uses no linear-memory stack
+//frame, so the stack pointer saved at the unwind is the one to restore
+__attribute__((noinline)) static void asy_switch(CoroutineContext *from,
+                                                 CoroutineContext *to) {
+  if (!g_asy_rewinding) {
+    from->sp = asy_get_sp();
+    if (!from->buf) {
+      //------------------ the main context grows its buffer on first use
+      from->buf_size = 256 * 1024;
+      from->buf = new char[from->buf_size];
+    }
+    from->data_start = from->buf;
+    from->data_end = from->buf + from->buf_size;
+    g_asy_pending = to;
+    clx_asy_start_unwind(from);
+  } else {
+    g_asy_rewinding = false;
+    clx_asy_stop_rewind();
+  }
+}
+
+//------------------ asy_root: runs the contexts one after another (see above)
+__attribute__((noinline)) static void asy_root() {
+  for (;;) {
+    CoroutineContext *c = g_asy_cur;
+    if (!c->entered) {
+      c->entered = true;
+      if (c->stack_top)
+        asy_set_sp(c->stack_top);
+    } else {
+      asy_set_sp(c->sp);
+      g_asy_rewinding = true;
+      clx_asy_start_rewind(c);
+    }
+    c->entry();
+    if (!g_asy_pending)
+      return; //------------------ the main context finished
+    clx_asy_stop_unwind();
+    CoroutineContext *from = c;
+    //------------------ the unwind advanced data_start past what it saved; an
+    //overrun wrote beyond the buffer already, so stop loudly
+    if (static_cast<char *>(from->data_start) > from->buf + from->buf_size) {
+      std::fputs("fatal: coroutine too deep to suspend (asyncify buffer)\n",
+                 stderr);
+      std::abort();
+    }
+    g_asy_cur = g_asy_pending;
+    g_asy_pending = nullptr;
+  }
+}
+
+static int g_asy_argc;
+static char **g_asy_argv;
+static int g_asy_ret;
+static void asy_main_entry() { g_asy_ret = ::clx_user_main(g_asy_argc, g_asy_argv); }
+
+} // namespace clx
+
+//------------------ the program's main() was renamed clx_user_main
+//(-Dmain=clx_user_main in wasi/build.sh); this one runs it under asy_root()
+int main(int argc, char **argv) {
+  clx::g_asy_argc = argc;
+  clx::g_asy_argv = argv;
+  clx::g_main_ctx.entry = clx::asy_main_entry;
+  clx::g_asy_cur = &clx::g_main_ctx;
+  clx::asy_root();
+  return clx::g_asy_ret;
+}
+
+namespace clx {
+#endif
+
 //------------------ coro_switch_to: the single site for the platform context switch (fiber end, resume and yield)
 static inline void coro_switch_to(LThread *from, LThread *to) {
     //------------------ the stack-limit check follows the stack being entered; the caller's threshold is restored on the way back
@@ -72,10 +189,16 @@ static inline void coro_switch_to(LThread *from, LThread *to) {
 #if defined(_WIN32)
     Ls->stack_low = to->stack_low;
 #else
+#if defined(__wasi__)
+    Ls->stack_low = to->stack_memory ? to->stack_memory + (32 * 1024) : nullptr;
+#else
     Ls->stack_low = to->stack_memory ? to->stack_memory + (64 * 1024) : nullptr;
+#endif
 #endif
 #if defined(_WIN32)
     SwitchToFiber(to->fiber);
+#elif defined(__wasi__) && defined(CLX_ASYNCIFY)
+    asy_switch(asy_ctx(from), asy_ctx(to));
 #elif defined(__wasi__)
     (void)from;
     (void)to;
@@ -231,6 +354,23 @@ LValue create_thread(LState *L, const LValue &func, double stack_size) {
     } else {
         t->fiber = CreateFiber(static_cast<SIZE_T>(stack_size), fiber_trampoline, t);
     }
+#elif defined(__wasi__) && defined(CLX_ASYNCIFY)
+  if (!t->stack_memory)
+    t->stack_memory = new char[t->stack_bytes];
+  //------------------ a coroutine's own linear-memory stack, and a buffer for
+  //its unwound frames (they hold its locals, so they are bounded by its stack)
+  size_t buf_bytes = t->stack_bytes / 2;
+  if (!t->ctx.buf || t->ctx.buf_size != buf_bytes) {
+    delete[] t->ctx.buf;
+    t->ctx.buf = new char[buf_bytes];
+    t->ctx.buf_size = buf_bytes;
+  }
+  t->ctx.stack_top =
+      (reinterpret_cast<uintptr_t>(t->stack_memory) + t->stack_bytes) &
+      ~static_cast<uintptr_t>(15);
+  t->ctx.entry = fiber_trampoline;
+  t->ctx.entered = false;
+  t->ctx.sp = 0;
 #elif defined(__wasi__)
     throw LRuntimeException(LValue(L->intern_string(file_line_prefix(L) + "coroutines are not supported on WASI")));
 #elif (defined(__APPLE__) || defined(__linux__)) && defined(__aarch64__)
@@ -378,6 +518,15 @@ MultiValue close_thread(LState *L, const LValue &thread) {
     if (t->status == THREAD_NORMAL)
         clx::error(L, "cannot close a normal coroutine");
 
+#if defined(CLX_NO_EH) && defined(__wasi__)
+  //------------------ closing unwinds the suspended body with an exception,
+  //which this build cannot throw (EH=none). The coroutine is dropped as dead
+  //instead: its pending to-be-closed variables are not closed
+  t->status = THREAD_DEAD;
+  t->yield_args = MultiValue();
+  t->has_error = false;
+  return MultiValue(true);
+#endif
     t->close_requested = true;
 
     MultiValue result = resume(L, thread, nullptr, 0);
@@ -394,4 +543,23 @@ MultiValue close_thread(LState *L, const LValue &thread) {
     return MultiValue(false);
 }
 
+} // namespace clx
+
+#if defined(__wasi__) && defined(CLX_NO_EH)
+//------------------ EH=none: wasi-sdk's no-exceptions libc++abi has no
+//__cxa_throw, so a Lua error (a C++ throw) ends the instance here, saying what
+//it was. They are weak: a shim that wants its own (compute-sdk-lua's) wins
+extern "C" {
+__attribute__((weak)) void *__cxa_allocate_exception(size_t size) {
+  return std::malloc(size ? size : 1);
 }
+__attribute__((weak)) void __cxa_throw(void *, void *, void (*)(void *)) {
+  if (clx::clx_unwinding_error)
+    std::fprintf(stderr, "clx: uncaught Lua error (exceptions are unavailable on this target): %s\n",
+                 clx::clx_unwinding_error->to_string(nullptr).c_str());
+  else
+    std::fputs("clx: a C++ exception was thrown, but exceptions are unavailable on this target\n", stderr);
+  __builtin_trap();
+}
+}
+#endif

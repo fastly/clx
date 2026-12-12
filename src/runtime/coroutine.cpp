@@ -13,7 +13,12 @@ namespace clx {
 //------------------ coroutine_create: creates a new coroutine (thread)
 clx::MultiValue coroutine_create(clx::LState *L, const clx::LValue *args, size_t count) {
     clx::LValue func = count > 0 ? args[0] : clx::LValue();
+#if defined(__wasi__)
+    //------------------ with CORO=asyncify a coroutine also owns an unwind buffer, and the module's linear memory is small: a smaller default stack
+    double stack_size = count > 1 ? clx::to_number(args[1], 131072.0) : 131072.0;
+#else
     double stack_size = count > 1 ? clx::to_number(args[1], 262144.0) : 262144.0;
+#endif
     return clx::MultiValue(clx::create_thread(L, func, stack_size));
 }
 

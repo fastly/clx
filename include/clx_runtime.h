@@ -46,9 +46,20 @@ void clx_coro_switch(CoroutineContext *from, CoroutineContext *to);
 void clx_coro_init(CoroutineContext *ctx, void *stack_top, void *entry);
 }
 #elif defined(__wasi__)
-//------------------ WASI has no ucontext and no stack switching: coroutines are unsupported (coroutine.create raises an error)
+//------------------ WASI has no ucontext and no stack switching. A build with
+//-DCLX_ASYNCIFY (wasi/build.sh CORO=asyncify, post-processed by binaryen's
+//asyncify) switches by unwinding the whole wasm call stack into a per-coroutine
+//buffer and replaying it later; without it coroutine.create raises an error.
+//data_start/data_end must stay first: they are asyncify's data header
 struct CoroutineContext {
-    int unused;
+  void *data_start = nullptr;
+  void *data_end = nullptr;
+  char *buf = nullptr;
+  size_t buf_size = 0;
+  uintptr_t sp = 0;
+  uintptr_t stack_top = 0;
+  void (*entry)() = nullptr;
+  bool entered = false;
 };
 #elif defined(__linux__) && defined(__x86_64__)
 struct CoroutineContext {
