@@ -15,6 +15,8 @@ The format is loosely based on Keep a Changelog and the project follows Semantic
 
 ### Fixed
 
+* `os.remove` and `os.rename` are no longer compiled to direct C calls: code that replaces them (a mounted filesystem, a test double) is now seen by a literal `os.remove(...)` / `os.rename(...)` call in another module, as `io.open` already was. (`tests/regression/os_remove_rename_patchable.lua`)
+
 * A parameter used in arithmetic or an ordering comparison only on a conditional path (behind an `if`, a short-circuit, a `while` or a possibly empty loop, or after an early `return`) is no longer lowered to a native double. `f("str")` raised "attempt to perform arithmetic on a string value" at function entry even when the arithmetic never ran. Only uses the function always evaluates first now make a parameter numeric. (`tests/regression/param_conditional_arith.lua`)
 
 * A function parameter captured by a closure was not kept alive by the closure: when the closure was the only holder of the argument (for example `respond_to({ ... })` in Lapis, which returns a function over its table), the collector freed it and the closure later read a recycled object. Captured parameters are now listed as the closure's roots (`tests/regression/captured_param_rooting.lua`)

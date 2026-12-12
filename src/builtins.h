@@ -93,8 +93,8 @@ inline const BuiltinEntry *builtin_lookup(std::string_view module, std::string_v
         { "os", "execute", nullptr, "os_execute", 0, true, false },
         { "os", "exit", nullptr, "os_exit", 0, true, false },
         { "os", "getenv", nullptr, "os_getenv", 1, true, false },
-        { "os", "remove", nullptr, "os_remove", 1, true, false },
-        { "os", "rename", nullptr, "os_rename", 2, true, false },
+        //------------------ os.remove and os.rename are deliberately not listed: they are filesystem calls with
+        //nothing to gain from a direct call, and a module such as a mounted filesystem has to be able to replace them
         { "os", "setlocale", nullptr, "os_setlocale", 0, true, false },
         { "os", "time", nullptr, "os_time", 0, true, true },
         { "os", "tmpname", nullptr, "os_tmpname", 0, true, false },
