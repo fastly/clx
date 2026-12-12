@@ -580,6 +580,116 @@ void pass_numeric_params(const ASTContext &ctx, AnalysisState &state, PassScratc
         }
     }
 
+    //------------------ uncond_nodes: expression nodes a call to the function
+    //always evaluates before it can return, break or raise on its own (the
+    //top-level statements up to the first one that may leave early). Only those
+    //prove a parameter numeric: a use behind an `if`, a short-circuit or a loop
+    //that never runs would raise at entry for a string the stock VM accepts
+    std::map<uint32_t, std::set<uint32_t>> uncond_nodes;
+    {
+        for (uint32_t fi = 0; fi < ctx.nodes.size(); ++fi) {
+            if (ctx.nodes[fi].type != NodeType::FunctionDef)
+                continue;
+            std::set<uint32_t> &out = uncond_nodes[fi];
+            std::function<void(uint32_t)> expr = [&](uint32_t idx) {
+                if (idx == 0xFFFFFFFF || idx >= ctx.nodes.size())
+                    return;
+                const auto &n = ctx.nodes[idx];
+                out.insert(idx);
+                switch (n.type) {
+                case NodeType::BinaryOp:
+                    expr(n.as.bin_op.left);
+                    if (n.as.bin_op.op != static_cast<int>(BinaryOp::And) &&
+                            n.as.bin_op.op != static_cast<int>(BinaryOp::Or))
+                        expr(n.as.bin_op.right);
+                    break;
+                case NodeType::UnaryOp:
+                    expr(n.as.unary_op.expr);
+                    break;
+                case NodeType::ParenExpression:
+                    expr(n.as.paren_expr.expr);
+                    break;
+                case NodeType::TableAccess:
+                    expr(n.as.table_access.table);
+                    expr(n.as.table_access.key);
+                    break;
+                case NodeType::CallExpression:
+                    expr(n.as.call_expr.target);
+                    for (uint32_t a = 0; a < n.as.call_expr.arg_count; ++a)
+                        expr(ctx.block_statements[n.as.call_expr.first_arg + a]);
+                    break;
+                default:
+                    break;
+                }
+            };
+            //------------------ returns true when the block may leave early
+            std::function<bool(uint32_t)> scan = [&](uint32_t blk) -> bool {
+                if (blk >= ctx.nodes.size() || ctx.nodes[blk].type != NodeType::Block)
+                    return true;
+                const auto &b = ctx.nodes[blk].as.block;
+                for (uint32_t bi = 0; bi < b.count; ++bi) {
+                    uint32_t sid = ctx.block_statements[b.first_statement + bi];
+                    const auto &st = ctx.nodes[sid];
+                    switch (st.type) {
+                    case NodeType::LocalDecl:
+                        for (uint32_t v = 0; v < st.as.local_decl.value_count; ++v)
+                            expr(ctx.block_statements[st.as.local_decl.first_value + v]);
+                        break;
+                    case NodeType::Assignment:
+                        for (uint32_t v = 0; v < st.as.assign.value_count; ++v)
+                            expr(ctx.block_statements[st.as.assign.first_value + v]);
+                        break;
+                    case NodeType::CallExpression:
+                        expr(sid);
+                        break;
+                    case NodeType::FunctionDef:
+                        break;
+                    case NodeType::ReturnStatement:
+                        for (uint32_t v = 0; v < st.as.return_stmt.value_count; ++v)
+                            expr(ctx.block_statements[st.as.return_stmt.first_value + v]);
+                        return true;
+                    case NodeType::DoStatement:
+                        if (scan(st.as.do_stmt.body_block))
+                            return true;
+                        break;
+                    case NodeType::ForStatement:
+                        expr(st.as.for_stmt.start_expr);
+                        expr(st.as.for_stmt.limit_expr);
+                        expr(st.as.for_stmt.step_expr);
+                        {
+                            //------------------ the body is certain to run only for a
+                            //literal range that is not empty
+                            auto lit = [&](uint32_t i, int64_t &v) {
+                                if (i >= ctx.nodes.size() ||
+                                        ctx.nodes[i].type != NodeType::Integer)
+                                    return false;
+                                v = ctx.nodes[i].as.integer.val;
+                                return true;
+                            };
+                            int64_t lo = 0, hi = 0;
+                            bool runs = lit(st.as.for_stmt.start_expr, lo) &&
+                                                    lit(st.as.for_stmt.limit_expr, hi) &&
+                                                    st.as.for_stmt.step_expr == 0xFFFFFFFF && lo <= hi;
+                            if (!runs || scan(st.as.for_stmt.body_block))
+                                return true;
+                        }
+                        break;
+                    case NodeType::IfStatement:
+                    case NodeType::WhileStatement:
+                        expr(st.type == NodeType::IfStatement
+                                          ? st.as.if_stmt.condition
+                                          : st.as.while_stmt.condition);
+                        return true;
+                    default:
+                        return true;
+                    }
+                }
+                return false;
+            };
+            scan(ctx.nodes[fi].as.func_def.body_block);
+        }
+    }
+
     std::set<std::pair<uint32_t, std::string>> blocked_params;
     bool np_changed = true;
     for (int iter = 0; iter < 10 && np_changed; ++iter) {
@@ -685,7 +795,20 @@ void pass_numeric_params(const ASTContext &ctx, AnalysisState &state, PassScratc
                     bool is_arith = (op >= static_cast<int>(BinaryOp::Add) && op <= static_cast<int>(BinaryOp::Div))
                         || (op >= static_cast<int>(BinaryOp::Mod) && op <= static_cast<int>(BinaryOp::Pow));
                     bool is_bitwise = op >= static_cast<int>(BinaryOp::BitAnd) && op <= static_cast<int>(BinaryOp::Shr);
-                    if (is_arith || is_bitwise) {
+                    //------------------ comparing against a number literal also proves the other operand a number (stock raises for a string)
+                    auto is_num_lit = [&](uint32_t idx) {
+                        return idx < ctx.nodes.size()
+                            && (ctx.nodes[idx].type == NodeType::Number || ctx.nodes[idx].type == NodeType::Integer);
+                    };
+                    bool is_order_cmp = (op == static_cast<int>(BinaryOp::Lt) || op == static_cast<int>(BinaryOp::Gt)
+                                            || op == static_cast<int>(BinaryOp::Le) || op == static_cast<int>(BinaryOp::Ge))
+                        && (is_num_lit(nn.as.bin_op.left) || is_num_lit(nn.as.bin_op.right));
+                    if (is_bitwise) {
+                        block_param(nn.as.bin_op.left);
+                        block_param(nn.as.bin_op.right);
+                    }
+                    bool arith_unconditional = uncond_nodes[ni].count(nid) > 0;
+                    if ((is_arith || is_bitwise || is_order_cmp) && arith_unconditional) {
                         auto check_arith = [&](uint32_t idx) {
                             if (idx < ctx.nodes.size() && ctx.nodes[idx].type == NodeType::Identifier) {
                                 std::string_view nm(ctx.nodes[idx].as.ident.name, ctx.nodes[idx].as.ident.length);
@@ -759,7 +882,8 @@ void pass_numeric_params(const ASTContext &ctx, AnalysisState &state, PassScratc
                                             if (fp != arg_nm)
                                                 continue;
                                             if (callee_numeric) {
-                                                if (!blocked_params.count({ ni, std::string(arg_nm) })
+                                                if (uncond_nodes[ni].count(nid)
+                                                    && !blocked_params.count({ ni, std::string(arg_nm) })
                                                     && !state.param_numbers[ni].count(std::string(arg_nm))) {
                                                     state.param_numbers[ni].insert(std::string(arg_nm));
                                                     np_changed = true;
