@@ -215,6 +215,29 @@ static MultiValue lazy_funcs_index(LState *L, const LValue *args, size_t n) {
     return MultiValue();
 }
 
+//------------------ materialize_lazy_funcs: put every function a lazy library table still holds into the
+//table itself, so that pairs/next see the whole library and not just what has been looked up so far
+void materialize_lazy_funcs(LState *L, LTable *t) {
+    LTable *mt = tbl_metatable(t);
+    if (!mt)
+        return;
+    LValue regs_val = mt->gettable(LValue(L->intern_string("__lazy_regs")));
+    LValue count_val = mt->gettable(LValue(L->intern_string("__lazy_count")));
+    if (regs_val.type != LightUserData || count_val.type != Int64)
+        return;
+    const LazyReg *regs = reinterpret_cast<const LazyReg *>(regs_val.as_pointer());
+    int64_t count = count_val.as_integer();
+    for (int64_t i = 0; i < count; i++) {
+        LValue key(L->intern_string(regs[i].name));
+        if (t->gettable(key).type != Nil)
+            continue;
+        LValue func = L->create_closure(CFunctionType(regs[i].func));
+        t->settable(key, func);
+        if (t->age == AGE_OLD && func.is_gc_obj())
+            gc_barrier_header(L, t, func);
+    }
+}
+
 //------------------ set_lazy_funcs — set lazy function registrations
 void set_lazy_funcs(LState *L, const LValue &table, const LazyReg *regs, size_t count) {
     if (table.type != Table)

@@ -17,6 +17,8 @@ The format is loosely based on Keep a Changelog and the project follows Semantic
 
 ### Fixed
 
+* `pairs`/`next` over a standard library table (`coroutine`, `math`, `string`, `table`, `os`, `utf8`, `debug`) lists the whole library. The functions are registered lazily on first lookup, so a traversal used to see only the ones the program had already used (`pairs(coroutine)` was empty and `pairs(math)` listed only the constants)
+
 * `os.remove` and `os.rename` are no longer compiled to direct C calls: code that replaces them (a mounted filesystem, a test double) is now seen by a literal `os.remove(...)` / `os.rename(...)` call in another module, as `io.open` already was. (`tests/regression/os_remove_rename_patchable.lua`)
 
 * A parameter used in arithmetic or an ordering comparison only on a conditional path (behind an `if`, a short-circuit, a `while` or a possibly empty loop, or after an early `return`) is no longer lowered to a native double. `f("str")` raised "attempt to perform arithmetic on a string value" at function entry even when the arithmetic never ran. Only uses the function always evaluates first now make a parameter numeric. (`tests/regression/param_conditional_arith.lua`)

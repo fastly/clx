@@ -483,6 +483,8 @@ static MultiValue lua_next(LState *L, const LValue *args, size_t count) {
         clx::error(L, bad_arg_msg(L, 1, "next", "table expected").c_str());
     clx::check_table(L, args[0]);
     LValue key = (count > 1) ? args[1] : LValue();
+    if (key.type == ValueType::Nil)   // the start of a traversal: a lazy library table gets all its functions first
+        materialize_lazy_funcs(L, static_cast<LTable *>(args[0].as_pointer()));
     return clx::next(L, args[0], key);
 }
 

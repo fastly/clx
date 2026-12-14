@@ -1868,6 +1868,8 @@ int lua_next(lua_State *L, int idx) {
     if (!t || f.stack.empty())
         clx::error(L->L, "table expected");
     clx::LValue key = f.stack.back();
+    if (key.type == clx::ValueType::Nil && t->type == clx::ValueType::Table)
+        clx::materialize_lazy_funcs(S, static_cast<clx::LTable *>(t->as_pointer()));
     clx::MultiValue mv = clx::next(S, *t, key);
     if (mv.count >= 2) {
         luaapi_truncate(L, f.stack.size() - 1);

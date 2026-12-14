@@ -4256,6 +4256,9 @@ void close(LState *L);
 //------------------ Sets lazy-initialized functions on a table
 void set_lazy_funcs(LState *L, const LValue &table, const LazyReg *regs, size_t count);
 
+//------------------ Puts every function a lazy library table still holds into it (pairs/next call this)
+void materialize_lazy_funcs(LState *L, LTable *t);
+
 }
 
 #endif
